@@ -11,6 +11,14 @@ namespace GPlayExophaseImporter.Exophase
         [SerializationPropertyName("success")]
         public bool Success { get; set; }
 
+        /// <summary>Exophase's own failure text; only set when <see cref="Success"/> is false.</summary>
+        [SerializationPropertyName("error")]
+        public string Error { get; set; }
+
+        /// <summary>
+        /// "games" is normally an array, but Exophase sends false (or null) when there is nothing
+        /// to list, so treat a null value as an empty page (see ExophaseClient.ParseGames).
+        /// </summary>
         [SerializationPropertyName("games")]
         public List<ExophaseGame> Games { get; set; }
     }
@@ -57,6 +65,13 @@ namespace GPlayExophaseImporter.Exophase
 
         [SerializationPropertyName("canonical_url")]
         public string CanonicalUrl { get; set; }
+
+        /// <summary>
+        /// Link to the game's achievement page ("https://www.exophase.com/game/&lt;slug&gt;/achievements/").
+        /// Still present after canonical_url disappeared, so it is the URL fallback.
+        /// </summary>
+        [SerializationPropertyName("endpoint_awards")]
+        public string EndpointAwards { get; set; }
 
         [SerializationPropertyName("image")]
         public string Image { get; set; }
