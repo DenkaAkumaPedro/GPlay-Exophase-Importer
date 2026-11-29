@@ -68,26 +68,44 @@ dotnet test GPlayExophaseImporter.Tests\GPlayExophaseImporter.Tests.csproj
   "Always" — o que também mudaria Steam e as demais bibliotecas. Mantenha a
   sincronização restrita a `PluginId == Id`.
 
+## Exophase (feed interno, sem API pública)
+
+Verificado contra o serviço real (nov/2026). O Exophase não documenta nada disso, então
+reconfirme antes de confiar.
+
+- Endpoint: `api.exophase.com/public/player/{id}/games?page=N&environment=&sort=1&showHidden=0`.
+- `environment=android` filtra no servidor: só entram entradas Google Play / Android
+  (50 por página). Perfil com 1500 jogos cai de ~30 páginas para 2, que é o que mantém
+  a sincronização longe do rate limit. Se o ambiente `android` vier vazio, `CollectPages`
+  repete a varredura sem filtro.
+- Fim da lista: `{"success":false}` sem `error`, ou `"games": false`/`null`. Não é falha
+  — `IsEmptyGamesPage` cobre os três formatos. `success:false` **com** `error` é falha real.
+- Rate limit: HTTP 429 com corpo texto `error code: 1015` (às vezes só `429`) e
+  `Retry-After` de ~5 min. Não existe limite publicado e insistir durante o bloqueio
+  estende a punição, então o cliente espaça as páginas (2 s, subindo até 5 s), tenta de
+  novo depois de 4/6/10/18 s e desiste com mensagem clara quando o `Retry-After` é longo.
+- `api.exophase.com` também serve desafio Cloudflare (403 "Just a moment...") para
+  `HttpClient` comum, embora `curl` passe. A view Chromium do Playnite não é um caminho
+  opcional.
+- `meta.canonical_url` não vem mais (`null` em todas as entradas); a URL do jogo é
+  reconstruída de `meta.endpoint_awards`, e 3 em 74 entradas não têm nem isso.
+- `playtime` pode vir vazio com `playtimeUnits {hours:0,minutes:0}` — jogo Android sem
+  tempo rastreado, não erro de parsing.
+
 ## Testes
 
-- **O host de teste está sujeito à política de Controle de Aplicativo (WDAC) desta
-  máquina, e essa política é baseada em hash.** Qualquer mudança no binário do plugin —
-  mesmo só no csproj, como metadados de assembly — gera um hash novo, e aí a
-  `GPlayExophaseImporter.dll` recém-compilada é recusada no load com
-  `FileLoadException ... 0x800711C7` e **os 40 testes falham**. Reverter a alteração
-  restaura o hash antigo e os testes voltam a ficar verdes. Não "corrija" isso no
-  código; não é reproduzível fora desta máquina.
-- Com o binário sem alterações, `dotnet test` reporta **38 aprovados / 2 falhos**. As
-  duas falhas são `DeserializationTests.*`: a mesma política bloqueia o
-  `Playnite.SDK.dll` (net462) quando o host de teste tenta refletir sobre
-  `SerializationPropertyNameAttribute`.
-- O próprio Playnite **não** é afetado — o processo dele carrega o `Playnite.SDK.dll`
-  net462 e a DLL do plugin instalada sem problema. Só o host de teste .NET 10 tropeça
-  na política.
-- Causa raiz dessa limitação, e da gambiarra nos testes: o Playnite injeta o próprio
-  serializador na inicialização, então `Serialization.FromJson` não roda em um host de
-  teste comum. `DeserializationTests` reimplementa o mapeamento com Newtonsoft mais um
-  `DefaultContractResolver` local que respeita `SerializationPropertyNameAttribute`.
+- O projeto de teste aponta para `net10.0`, então precisa do **SDK 10** instalado
+  (`dotnet test` falha com `NETSDK1045` quando só o SDK 9 está presente). Com o SDK
+  10.0.404 instalado, a suíte completa passa (**79 testes**, incluindo
+  `DeserializationTests`).
+- Histórico: antes disso o host de teste recusava a DLL recém-compilada no load
+  (`FileLoadException ... 0x800711C7`, política WDAC baseada em hash) e a suíte
+  reportava 38 aprovados / 2 falhos. Se esse sintoma voltar depois de mudar só o
+  csproj, é ambiente, não o código.
+- O Playnite injeta o próprio serializador na inicialização, então
+  `Serialization.FromJson` não roda em um host de teste comum. `DeserializationTests`
+  reimplementa o mapeamento com Newtonsoft mais um `DefaultContractResolver` local que
+  respeita `SerializationPropertyNameAttribute`.
 - Só membros `internal static` de `ExophaseClient` e dos DTOs são alcançáveis a
   partir dos testes (`InternalsVisibleTo("GPlayExophaseImporter.Tests")` em
   `Properties/AssemblyInfo.cs`). Qualquer coisa que toque `HttpClient`, `api.WebViews` ou

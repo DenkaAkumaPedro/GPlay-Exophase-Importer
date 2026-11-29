@@ -81,6 +81,16 @@ namespace GPlayExophaseImporter.Tests
             Assert.True(ExophaseClient.IsGPlayGame(game));
         }
 
+        [Theory]
+        [InlineData("google-play")]
+        [InlineData("google_play")]
+        [InlineData("googleplay")]
+        public void IsGPlayGame_MatchesSlugVariants(string slug)
+        {
+            var game = GameWithPlatforms(new ExophasePlatform { Name = "Other", Slug = slug });
+            Assert.True(ExophaseClient.IsGPlayGame(game));
+        }
+
         [Fact]
         public void IsGPlayGame_MatchesAndroidDisplayName()
         {
@@ -218,6 +228,172 @@ namespace GPlayExophaseImporter.Tests
             Assert.Null(ExophaseClient.ExtractJson(input));
         }
     }
+
+    public class RateLimitDetectionTests
+    {
+        [Fact]
+        public void IsRateLimited_TrueForHttpStatus429()
+        {
+            Assert.True(ExophaseClient.IsRateLimited(429, null));
+        }
+
+        [Theory]
+        [InlineData("error code: 1015")]
+        [InlineData("Error Code 1015")]
+        [InlineData("429")]
+        [InlineData("  429\n")]
+        [InlineData("Too Many Requests")]
+        public void IsRateLimited_DetectsThrottleBodies(string body)
+        {
+            Assert.True(ExophaseClient.IsRateLimited(200, body));
+        }
+
+        [Theory]
+        [InlineData(200, "{\"success\":true,\"games\":[]}")]
+        [InlineData(200, "")]
+        [InlineData(200, null)]
+        [InlineData(404, "not found")]
+        public void IsRateLimited_FalseForNormalAnswers(int status, string body)
+        {
+            Assert.False(ExophaseClient.IsRateLimited(status, body));
+        }
+    }
+
+    public class JsonPayloadTests
+    {
+        [Theory]
+        [InlineData("{\"success\":true,\"games\":[]}")]
+        [InlineData("  {\"a\":1}  ")]
+        public void LooksLikeJson_AcceptsJsonObjects(string text)
+        {
+            Assert.True(ExophaseClient.LooksLikeJson(text));
+        }
+
+        [Theory]
+        [InlineData("error code: 1015")]
+        [InlineData("<html><body>nope</body></html>")]
+        [InlineData("{\"a\":1}<html></html>}")]
+        [InlineData("")]
+        [InlineData(null)]
+        public void LooksLikeJson_RejectsNonJson(string text)
+        {
+            Assert.False(ExophaseClient.LooksLikeJson(text));
+        }
+
+        [Fact]
+        public void ExtractJson_IgnoresCloudflareChallengePage()
+        {
+            const string page = "<html><head><style>.x{color:red}</style></head><body>Just a moment...</body></html>";
+            Assert.Null(ExophaseClient.ExtractJson(page));
+        }
+
+        [Fact]
+        public void ExtractJson_PrefersPreformattedBody()
+        {
+            const string page = "<html><body><pre style=\"x\">{&quot;success&quot;:true}</pre><script>var a={b:1};</script></body></html>";
+            Assert.Equal("{\"success\":true}", ExophaseClient.ExtractJson(page));
+        }
+
+        [Theory]
+        [InlineData("{\"success\":true,\"games\":false}")]
+        [InlineData("{\"success\":true,\"games\":null}")]
+        [InlineData("{\"success\":false}")] // verified against the live feed past the last page
+        [InlineData("{\"success\":false,\"games\":[]}")]
+        public void IsEmptyGamesPage_TrueForEmptyShapes(string json)
+        {
+            Assert.True(ExophaseClient.IsEmptyGamesPage(json));
+        }
+
+        [Theory]
+        [InlineData("{\"success\":true,\"games\":[]}")]
+        [InlineData("{\"success\":false,\"error\":\"rate limited\"}")]
+        [InlineData("{\"success\":true,\"games\":[{\"master_id\":1}]}")]
+        [InlineData("")]
+        [InlineData(null)]
+        public void IsEmptyGamesPage_FalseForRealContent(string json)
+        {
+            Assert.False(ExophaseClient.IsEmptyGamesPage(json));
+        }
+    }
+
+    public class GamesElementSplitTests
+    {
+        [Fact]
+        public void SplitGamesElements_ReturnsEachEntry()
+        {
+            const string json = "{\"success\":true,\"games\":[{\"master_id\":1},{\"master_id\":2}]}";
+            var elements = ExophaseClient.SplitGamesElements(json);
+
+            Assert.Equal(2, elements.Count);
+            Assert.Equal("{\"master_id\":1}", elements[0]);
+            Assert.Equal("{\"master_id\":2}", elements[1]);
+        }
+
+        [Fact]
+        public void SplitGamesElements_HandlesNestedObjectsAndBracesInStrings()
+        {
+            const string json = "{\"success\":true,\"games\":[{\"meta\":{\"title\":\"a } b\"},\"x\":1}]}";
+            var elements = ExophaseClient.SplitGamesElements(json);
+
+            var element = Assert.Single(elements);
+            Assert.Contains("\"title\":\"a } b\"", element);
+            Assert.Contains("\"x\":1", element);
+        }
+
+        [Fact]
+        public void SplitGamesElements_NoGamesKeyReturnsEmpty()
+        {
+            Assert.Empty(ExophaseClient.SplitGamesElements("{\"success\":false}"));
+        }
+
+        [Fact]
+        public void SplitGamesElements_EmptyOrNullReturnsEmpty()
+        {
+            Assert.Empty(ExophaseClient.SplitGamesElements(""));
+            Assert.Empty(ExophaseClient.SplitGamesElements(null));
+        }
+    }
+
+    public class GameUrlTests
+    {
+        [Fact]
+        public void BuildGameUrl_PrefersCanonicalUrl()
+        {
+            var meta = new ExophaseMeta
+            {
+                CanonicalUrl = "https://www.exophase.com/game/x/",
+                EndpointAwards = "https://www.exophase.com/game/y/achievements/#1"
+            };
+
+            Assert.Equal("https://www.exophase.com/game/x/", ExophaseClient.BuildGameUrl(meta));
+        }
+
+        [Fact]
+        public void BuildGameUrl_MakesRelativeCanonicalAbsolute()
+        {
+            var meta = new ExophaseMeta { CanonicalUrl = "/game/xbox-game/" };
+            Assert.Equal("https://www.exophase.com/game/xbox-game/", ExophaseClient.BuildGameUrl(meta));
+        }
+
+        [Fact]
+        public void BuildGameUrl_FallsBackToEndpointAwards()
+        {
+            // Shape verified against the live API (Nov 2026): canonical_url is null, endpoint_awards is set.
+            var meta = new ExophaseMeta
+            {
+                EndpointAwards = "https://www.exophase.com/game/fortnite-xbox/achievements/#4418620"
+            };
+
+            Assert.Equal("https://www.exophase.com/game/fortnite-xbox/", ExophaseClient.BuildGameUrl(meta));
+        }
+
+        [Fact]
+        public void BuildGameUrl_NullMetaReturnsNull()
+        {
+            Assert.Null(ExophaseClient.BuildGameUrl(null));
+        }
+    }
+
 
     public class EntryKeyTests
     {
